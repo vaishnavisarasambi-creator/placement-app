@@ -1,12 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { getCurrentAnalysis, getHistoryEntryById, HistoryEntry } from "@/lib/historyManager";
+import { Switch } from "@/components/ui/switch";
+import { 
+  getCurrentAnalysis, 
+  getHistoryEntryById, 
+  updateHistoryEntry,
+  calculateAdjustedScore,
+  HistoryEntry,
+  SkillConfidence 
+} from "@/lib/historyManager";
 import { getCategoryLabel, SkillCategories } from "@/lib/skillExtractor";
 import {
   Target,
@@ -18,6 +26,11 @@ import {
   TrendingUp,
   ArrowLeft,
   Download,
+  Copy,
+  FileText,
+  CheckSquare,
+  Lightbulb,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -25,6 +38,16 @@ export default function ResultsPage() {
   const searchParams = useSearchParams();
   const [analysis, setAnalysis] = useState<HistoryEntry | null>(null);
   const [loading, setLoading] = useState(true);
+  const [adjustedScore, setAdjustedScore] = useState(0);
+  const [copySuccess, setCopySuccess] = useState<string | null>(null);
+
+  const calculateScore = useCallback((entry: HistoryEntry) => {
+    return calculateAdjustedScore(
+      entry.baseReadinessScore,
+      entry.skillConfidenceMap,
+      entry.extractedSkills.allSkills.length
+    );
+  }, []);
 
   useEffect(() => {
     const historyId = searchParams.get("id");
@@ -36,9 +59,134 @@ export default function ResultsPage() {
       entry = getCurrentAnalysis();
     }
 
+    if (entry) {
+      // Initialize skillConfidenceMap if not exists
+      if (!entry.skillConfidenceMap) {
+        entry.skillConfidenceMap = {};
+      }
+      // Calculate initial adjusted score
+      const score = calculateAdjustedScore(
+        entry.baseReadinessScore,
+        entry.skillConfidenceMap,
+        entry.extractedSkills.allSkills.length
+      );
+      entry.readinessScore = score;
+      setAdjustedScore(score);
+    }
+
     setAnalysis(entry);
     setLoading(false);
-  }, [searchParams]);
+  }, [searchParams, calculateScore]);
+
+  const handleSkillToggle = (skill: string, checked: boolean) => {
+    if (!analysis) return;
+
+    const newConfidence: SkillConfidence = checked ? "know" : "practice";
+    const updatedMap = { ...analysis.skillConfidenceMap, [skill]: newConfidence };
+    
+    // Calculate new score
+    const newScore = calculateAdjustedScore(
+      analysis.baseReadinessScore,
+      updatedMap,
+      analysis.extractedSkills.allSkills.length
+    );
+
+    const updatedAnalysis = {
+      ...analysis,
+      skillConfidenceMap: updatedMap,
+      readinessScore: newScore,
+    };
+
+    setAnalysis(updatedAnalysis);
+    setAdjustedScore(newScore);
+    updateHistoryEntry(updatedAnalysis);
+  };
+
+  const getSkillConfidence = (skill: string): SkillConfidence => {
+    return analysis?.skillConfidenceMap[skill] || "practice";
+  };
+
+  const getWeakSkills = () => {
+    if (!analysis) return [];
+    return analysis.extractedSkills.allSkills.filter(
+      (skill) => getSkillConfidence(skill) === "practice"
+    );
+  };
+
+  const copyToClipboard = (text: string, label: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopySuccess(label);
+      setTimeout(() => setCopySuccess(null), 2000);
+    });
+  };
+
+  const generatePlanText = () => {
+    if (!analysis) return "";
+    return analysis.plan.map((day) => 
+      `Day ${day.day}: ${day.title}\n${day.tasks.map((t) => `  - ${t}`).join("\n")}`
+    ).join("\n\n");
+  };
+
+  const generateChecklistText = () => {
+    if (!analysis) return "";
+    return analysis.checklist.map((round) => 
+      `${round.round}: ${round.title}\n${round.items.map((item) => `  - [ ] ${item.text}`).join("\n")}`
+    ).join("\n\n");
+  };
+
+  const generateQuestionsText = () => {
+    if (!analysis) return "";
+    return analysis.questions.map((q, i) => `${i + 1}. ${q}`).join("\n");
+  };
+
+  const downloadAsTxt = () => {
+    if (!analysis) return;
+    
+    const content = `PLACEMENT PREPARATION ANALYSIS
+==============================
+
+Company: ${analysis.company || "N/A"}
+Role: ${analysis.role || "N/A"}
+Date: ${new Date(analysis.createdAt).toLocaleDateString()}
+Readiness Score: ${adjustedScore}/100
+
+SKILLS EXTRACTED
+----------------
+${analysis.extractedSkills.allSkills.join(", ") || "General fresher stack"}
+
+SKILL SELF-ASSESSMENT
+---------------------
+${analysis.extractedSkills.allSkills.map((skill) => {
+  const confidence = getSkillConfidence(skill);
+  return `${skill}: ${confidence === "know" ? "✓ I know this" : "○ Need practice"}`;
+}).join("\n")}
+
+7-DAY PREPARATION PLAN
+----------------------
+${generatePlanText()}
+
+ROUND-WISE CHECKLIST
+--------------------
+${generateChecklistText()}
+
+INTERVIEW QUESTIONS
+-------------------
+${generateQuestionsText()}
+
+==============================
+Generated by Placement Prep Platform
+`;
+
+    const blob = new Blob([content], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `placement-prep-${analysis.company || "analysis"}-${new Date().toISOString().split("T")[0]}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   if (loading) {
     return (
@@ -109,28 +257,34 @@ export default function ResultsPage() {
         </div>
         <div className="flex items-center gap-4">
           <div
-            className={`px-6 py-3 rounded-xl ${getScoreBg(
-              analysis.readinessScore
-            )}`}
+            className={`px-6 py-3 rounded-xl ${getScoreBg(adjustedScore)}`}
           >
             <p className="text-sm text-slate-600">Readiness Score</p>
             <p
-              className={`text-3xl font-bold ${getScoreColor(
-                analysis.readinessScore
-              )}`}
+              className={`text-3xl font-bold ${getScoreColor(adjustedScore)}`}
             >
-              {analysis.readinessScore}/100
+              {adjustedScore}/100
             </p>
+            {adjustedScore !== analysis.baseReadinessScore && (
+              <p className="text-xs text-slate-500 mt-1">
+                Base: {analysis.baseReadinessScore} 
+                {adjustedScore > analysis.baseReadinessScore ? "+" : ""}
+                {adjustedScore - analysis.baseReadinessScore}
+              </p>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Skills Extracted */}
+      {/* Skills Extracted with Self-Assessment */}
       <Card className="border-0 shadow-lg shadow-slate-200/50">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-slate-900">
             <Target className="h-5 w-5 text-[hsl(245,58%,51%)]" />
             Key Skills Extracted
+            <span className="text-sm font-normal text-slate-500 ml-2">
+              (Toggle your confidence level)
+            </span>
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -139,25 +293,22 @@ export default function ResultsPage() {
               <p className="text-slate-600">
                 No specific skills detected. Showing general fresher stack:
               </p>
-              <div className="flex flex-wrap gap-2 mt-3">
-                <Badge
-                  variant="secondary"
-                  className="bg-[hsl(245,58%,51%)]/10 text-[hsl(245,58%,51%)]"
-                >
-                  DSA
-                </Badge>
-                <Badge
-                  variant="secondary"
-                  className="bg-[hsl(245,58%,51%)]/10 text-[hsl(245,58%,51%)]"
-                >
-                  OOP
-                </Badge>
-                <Badge
-                  variant="secondary"
-                  className="bg-[hsl(245,58%,51%)]/10 text-[hsl(245,58%,51%)]"
-                >
-                  Java/Python
-                </Badge>
+              <div className="flex flex-wrap gap-3 mt-3">
+                {["DSA", "OOP", "Java/Python"].map((skill) => (
+                  <div
+                    key={skill}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white"
+                  >
+                    <span className="text-sm font-medium text-slate-700">{skill}</span>
+                    <Switch
+                      checked={getSkillConfidence(skill) === "know"}
+                      onCheckedChange={(checked: boolean) => handleSkillToggle(skill, checked)}
+                    />
+                    <span className={`text-xs ${getSkillConfidence(skill) === "know" ? "text-green-600" : "text-orange-500"}`}>
+                      {getSkillConfidence(skill) === "know" ? "I know this" : "Need practice"}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
           ) : (
@@ -172,15 +323,21 @@ export default function ResultsPage() {
                     <h4 className="text-sm font-medium text-slate-500 mb-2">
                       {getCategoryLabel(category)}
                     </h4>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-3">
                       {skills.map((skill) => (
-                        <Badge
+                        <div
                           key={skill}
-                          variant="secondary"
-                          className="bg-[hsl(245,58%,51%)]/10 text-[hsl(245,58%,51%)] hover:bg-[hsl(245,58%,51%)]/20"
+                          className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:shadow-sm transition-shadow"
                         >
-                          {skill}
-                        </Badge>
+                          <span className="text-sm font-medium text-slate-700">{skill}</span>
+                          <Switch
+                            checked={getSkillConfidence(skill) === "know"}
+                            onCheckedChange={(checked: boolean) => handleSkillToggle(skill, checked)}
+                          />
+                          <span className={`text-xs font-medium ${getSkillConfidence(skill) === "know" ? "text-green-600" : "text-orange-500"}`}>
+                            {getSkillConfidence(skill) === "know" ? "I know this" : "Need practice"}
+                          </span>
+                        </div>
                       ))}
                     </div>
                   </div>
@@ -188,6 +345,11 @@ export default function ResultsPage() {
               })}
             </div>
           )}
+          <div className="mt-4 p-3 bg-slate-50 rounded-lg">
+            <p className="text-sm text-slate-600">
+              <span className="font-medium">Scoring:</span> +2 points for each skill marked &quot;I know this&quot;, -2 points for each skill marked &quot;Need practice&quot;
+            </p>
+          </div>
         </CardContent>
       </Card>
 
@@ -285,6 +447,105 @@ export default function ResultsPage() {
                 <p className="text-slate-700">{question}</p>
               </div>
             ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Export Tools */}
+      <Card className="border-0 shadow-lg shadow-slate-200/50">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-slate-900">
+            <Download className="h-5 w-5 text-[hsl(245,58%,51%)]" />
+            Export & Share
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+            <Button
+              variant="outline"
+              onClick={() => copyToClipboard(generatePlanText(), "Plan")}
+              className="justify-start"
+            >
+              <Calendar className="mr-2 h-4 w-4" />
+              {copySuccess === "Plan" ? "Copied!" : "Copy 7-Day Plan"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => copyToClipboard(generateChecklistText(), "Checklist")}
+              className="justify-start"
+            >
+              <CheckSquare className="mr-2 h-4 w-4" />
+              {copySuccess === "Checklist" ? "Copied!" : "Copy Checklist"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => copyToClipboard(generateQuestionsText(), "Questions")}
+              className="justify-start"
+            >
+              <HelpCircle className="mr-2 h-4 w-4" />
+              {copySuccess === "Questions" ? "Copied!" : "Copy 10 Questions"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={downloadAsTxt}
+              className="justify-start border-[hsl(245,58%,51%)] text-[hsl(245,58%,51%)] hover:bg-[hsl(245,58%,51%)] hover:text-white"
+            >
+              <FileText className="mr-2 h-4 w-4" />
+              Download as TXT
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Action Next Box */}
+      <Card className="border-0 shadow-lg shadow-slate-200/50 bg-gradient-to-r from-[hsl(245,58%,51%)]/5 to-purple-600/5">
+        <CardContent className="p-6">
+          <div className="flex flex-col md:flex-row md:items-center gap-6">
+            <div className="flex-1">
+              <div className="flex items-center gap-2 mb-3">
+                <Zap className="h-5 w-5 text-[hsl(245,58%,51%)]" />
+                <h3 className="font-semibold text-slate-900">Action Next</h3>
+              </div>
+              
+              {getWeakSkills().length > 0 ? (
+                <>
+                  <p className="text-sm text-slate-600 mb-2">
+                    Top skills to focus on:
+                  </p>
+                  <div className="flex flex-wrap gap-2 mb-4">
+                    {getWeakSkills().slice(0, 3).map((skill) => (
+                      <Badge
+                        key={skill}
+                        variant="secondary"
+                        className="bg-orange-100 text-orange-700"
+                      >
+                        {skill}
+                      </Badge>
+                    ))}
+                    {getWeakSkills().length > 3 && (
+                      <Badge variant="secondary" className="bg-slate-100 text-slate-600">
+                        +{getWeakSkills().length - 3} more
+                      </Badge>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-green-600 mb-4">
+                  ✓ Great job! You&apos;ve marked all skills as known.
+                </p>
+              )}
+              
+              <p className="text-slate-700 flex items-center gap-2">
+                <Lightbulb className="h-4 w-4 text-[hsl(245,58%,51%)]" />
+                <span className="font-medium">Suggested next step:</span>
+                Start Day 1 of your preparation plan now.
+              </p>
+            </div>
+            <Link href="#plan">
+              <Button className="bg-[hsl(245,58%,51%)] hover:bg-[hsl(245,58%,45%)] whitespace-nowrap">
+                Start Day 1 Plan
+              </Button>
+            </Link>
           </div>
         </CardContent>
       </Card>

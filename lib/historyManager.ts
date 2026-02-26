@@ -1,5 +1,7 @@
 import { AnalysisResult } from "./analysisEngine";
 
+export type SkillConfidence = "know" | "practice";
+
 export interface HistoryEntry {
   id: string;
   createdAt: string;
@@ -11,6 +13,8 @@ export interface HistoryEntry {
   checklist: AnalysisResult["checklist"];
   questions: string[];
   readinessScore: number;
+  baseReadinessScore: number;
+  skillConfidenceMap: Record<string, SkillConfidence>;
 }
 
 const STORAGE_KEY = "placement_prep_history";
@@ -33,6 +37,8 @@ export function saveAnalysis(
     checklist: analysis.checklist,
     questions: analysis.questions,
     readinessScore: analysis.readinessScore,
+    baseReadinessScore: analysis.readinessScore,
+    skillConfidenceMap: {},
   };
 
   // Save to history
@@ -98,6 +104,40 @@ export function clearHistory(): void {
 export function setCurrentAnalysis(entry: HistoryEntry): void {
   if (typeof window === "undefined") return;
   localStorage.setItem(CURRENT_ANALYSIS_KEY, JSON.stringify(entry));
+}
+
+export function updateHistoryEntry(updatedEntry: HistoryEntry): boolean {
+  if (typeof window === "undefined") return false;
+  
+  const history = getHistory();
+  const index = history.findIndex((entry) => entry.id === updatedEntry.id);
+  
+  if (index === -1) return false;
+  
+  history[index] = updatedEntry;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+  localStorage.setItem(CURRENT_ANALYSIS_KEY, JSON.stringify(updatedEntry));
+  return true;
+}
+
+export function calculateAdjustedScore(
+  baseScore: number,
+  skillConfidenceMap: Record<string, SkillConfidence>,
+  totalSkills: number
+): number {
+  let adjustment = 0;
+  
+  Object.values(skillConfidenceMap).forEach((confidence) => {
+    if (confidence === "know") {
+      adjustment += 2;
+    } else if (confidence === "practice") {
+      adjustment -= 2;
+    }
+  });
+  
+  // Calculate score: base + adjustment, bounded 0-100
+  const adjustedScore = baseScore + adjustment;
+  return Math.max(0, Math.min(100, adjustedScore));
 }
 
 function generateId(): string {
